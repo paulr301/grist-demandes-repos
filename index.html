@@ -66,7 +66,7 @@
   <h1>Demande de repos</h1>
 
   <label class="field-label" for="search">Personnels concernés (4 maximum)</label>
-  <input id="search" type="search" placeholder="Rechercher par identité formelle…" autocomplete="off">
+  <input id="search" type="search" placeholder="Rechercher par nom..." autocomplete="off">
   <div id="counter">0 / 4 sélectionnés</div>
   <div id="chosen" aria-live="polite"></div>
   <div id="people-list" aria-label="Liste des personnels">
@@ -101,8 +101,8 @@
   const TABLE_DEMANDES = "DEMANDES_REPOS";
   const MAX_SELECTION = 4;
 
-  const LABEL_NOM = "identité formelle";
-  const LABEL_REF_PERSONNELS = "Personnels";
+  const LABEL_NOM = "id_formelle";
+  const LABEL_REF_PERSONNELS = "personnels";
   const LABEL_JOUR1 = "Jour 1";
   const LABEL_JOUR2 = "Jour 2";
   const LABEL_JOUR3 = "Jour 3";
