@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demande de repos</title>
+  <script src="https://grist.numerique.gouv.fr/grist-plugin-api.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #202124;
+      background: #fff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; }
+    main { max-width: 620px; margin: 0 auto; }
+    h1 { margin: 0 0 18px; font-size: 1.45rem; }
+    h2 { margin: 22px 0 10px; font-size: 1.05rem; }
+    label.field-label { display: block; margin: 14px 0 6px; font-weight: 650; }
+    input[type="search"], input[type="date"] {
+      width: 100%; min-height: 42px; padding: 9px 11px;
+      border: 1px solid #b8bec7; border-radius: 7px; background: #fff;
+      font: inherit;
+    }
+    input:focus { outline: 2px solid #4b83d1; outline-offset: 1px; }
+    #counter { margin: 9px 0; color: #555; font-size: .9rem; }
+    #chosen { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 12px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 9px; border-radius: 16px;
+      background: #e8f0fe; color: #174ea6; font-size: .9rem;
+    }
+    .chip button {
+      border: 0; padding: 0; background: transparent; color: inherit;
+      font-size: 1.1rem; line-height: 1; cursor: pointer;
+    }
+    #people-list {
+      max-height: 270px; overflow-y: auto;
+      border: 1px solid #d5d9df; border-radius: 8px;
+    }
+    .person-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 12px; border-bottom: 1px solid #edf0f2;
+      cursor: pointer; margin: 0; font-weight: 400;
+    }
+    .person-row:last-child { border-bottom: 0; }
+    .person-row input { width: 17px; height: 17px; }
+    .person-row.disabled { opacity: .48; cursor: not-allowed; }
+    .date-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    .date-field label { display: block; margin: 8px 0 5px; font-weight: 600; }
+    #save {
+      width: 100%; min-height: 44px; margin-top: 22px; padding: 10px 16px;
+      border: 0; border-radius: 8px; background: #1769aa; color: white;
+      font: inherit; font-weight: 650; cursor: pointer;
+    }
+    #save:disabled { opacity: .55; cursor: wait; }
+    #message { min-height: 1.5em; margin-top: 12px; font-size: .92rem; }
+    #message.error { color: #b3261e; }
+    #message.success { color: #137333; }
+    .hint { color: #666; font-size: .85rem; margin: 5px 0 8px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Demande de repos</h1>
+
+  <label class="field-label" for="search">Personnels concernés (4 maximum)</label>
+  <input id="search" type="search" placeholder="Rechercher par identité formelle…" autocomplete="off">
+  <div id="counter">0 / 4 sélectionnés</div>
+  <div id="chosen" aria-live="polite"></div>
+  <div id="people-list" aria-label="Liste des personnels">
+    <p class="hint" style="padding: 10px 12px">Chargement des personnels…</p>
+  </div>
+
+  <h2>Jours demandés</h2>
+  <div class="date-grid">
+    <div class="date-field">
+      <label for="day1">Jour 1</label>
+      <input id="day1" type="date">
+    </div>
+    <div class="date-field">
+      <label for="day2">Jour 2</label>
+      <input id="day2" type="date">
+    </div>
+    <div class="date-field">
+      <label for="day3">Jour 3</label>
+      <input id="day3" type="date">
+    </div>
+  </div>
+
+  <button id="save" type="button" disabled>Enregistrer la demande</button>
+  <div id="message" role="status" aria-live="polite"></div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const TABLE_PERSONNELS = "PERSONNELS";
+  const TABLE_DEMANDES = "DEMANDES_REPOS";
+  const MAX_SELECTION = 4;
+
+  const LABEL_NOM = "identité formelle";
+  const LABEL_REF_PERSONNELS = "Personnels";
+  const LABEL_JOUR1 = "Jour 1";
+  const LABEL_JOUR2 = "Jour 2";
+  const LABEL_JOUR3 = "Jour 3";
+
+  const $ = id => document.getElementById(id);
+  let people = [];
+  const selectedIds = new Set();
+  let columnIds = null;
+
+  function setMessage(text, kind = "") {
+    const node = $("message");
+    node.textContent = text;
+    node.className = kind;
+  }
+
+  function tableToRows(tableData) {
+    if (!tableData || !Array.isArray(tableData.id)) {
+      throw new Error("Format de table Grist inattendu.");
+    }
+    const ids = tableData.id;
+    return ids.map((id, index) => {
+      const row = { id };
+      for (const [colId, values] of Object.entries(tableData)) {
+        if (colId !== "id" && Array.isArray(values)) {
+          row[colId] = values[index];
+        }
+      }
+      return row;
+    });
+  }
+
+  async function resolveColumnId(tableId, displayedLabel) {
+    const tablesData = await grist.docApi.fetchTable("_grist_Tables");
+    const tableRows = tableToRows(tablesData);
+    const tableMeta = tableRows.find(row => row.tableId === tableId);
+
+    if (!tableMeta) {
+      throw new Error(`Table introuvable : ${tableId}`);
+    }
+
+    const columnsData = await grist.docApi.fetchTable("_grist_Tables_column");
+    const columns = tableToRows(columnsData).filter(
+      row => row.parentId === tableMeta.id
+    );
+
+    const match = columns.find(row =>
+      row.label === displayedLabel || row.colId === displayedLabel
+    );
+
+    if (!match) {
+      const available = columns
+        .map(row => row.label || row.colId)
+        .filter(Boolean)
+        .join(", ");
+      throw new Error(
+        `Colonne « ${displayedLabel} » introuvable dans ${tableId}. ` +
+        `Colonnes trouvées : ${available || "(aucune)"}`
+      );
+    }
+    return match.colId;
+  }
+
+  function normalise(value) {
+    return String(value ?? "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLocaleLowerCase("fr");
+  }
+
+  function renderSelected() {
+    $("counter").textContent = `${selectedIds.size} / ${MAX_SELECTION} sélectionnés`;
+    const zone = $("chosen");
+    zone.replaceChildren();
+
+    for (const id of selectedIds) {
+      const person = people.find(item => item.id === id);
+      if (!person) continue;
+
+      const chip = document.createElement("span");
+      chip.className = "chip";
+
+      const name = document.createElement("span");
+      name.textContent = person.name;
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Retirer ${person.name}`);
+      remove.addEventListener("click", () => {
+        selectedIds.delete(id);
+        renderSelected();
+        renderPeople();
+      });
+
+      chip.append(name, remove);
+      zone.append(chip);
+    }
+  }
+
+  function renderPeople() {
+    const zone = $("people-list");
+    zone.replaceChildren();
+
+    const query = normalise($("search").value);
+    const matches = people.filter(person => normalise(person.name).includes(query));
+
+    if (!matches.length) {
+      const empty = document.createElement("p");
+      empty.className = "hint";
+      empty.style.padding = "10px 12px";
+      empty.textContent = "Aucun personnel trouvé.";
+      zone.append(empty);
+      return;
+    }
+
+    for (const person of matches) {
+      const label = document.createElement("label");
+      label.className = "person-row";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = selectedIds.has(person.id);
+      checkbox.disabled = !checkbox.checked && selectedIds.size >= MAX_SELECTION;
+
+      if (checkbox.disabled) label.classList.add("disabled");
+
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) {
+          if (selectedIds.size < MAX_SELECTION) selectedIds.add(person.id);
+        } else {
+          selectedIds.delete(person.id);
+        }
+        renderSelected();
+        renderPeople();
+      });
+
+      const name = document.createElement("span");
+      name.textContent = person.name;
+      label.append(checkbox, name);
+      zone.append(label);
+    }
+  }
+
+  function dateToGrist(value) {
+    if (!value) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) throw new Error("Une date saisie n'est pas valide.");
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    return Date.UTC(year, month - 1, day) / 1000;
+  }
+
+  async function loadPeople() {
+    const data = await grist.docApi.fetchTable(TABLE_PERSONNELS);
+    const ids = data.id || [];
+    const names = data[columnIds.personName];
+
+    if (!Array.isArray(names)) {
+      throw new Error(`Impossible de lire la colonne ${LABEL_NOM}.`);
+    }
+
+    people = ids.map((id, index) => ({
+      id,
+      name: String(names[index] ?? "").trim()
+    })).filter(person => person.name !== "")
+      .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+
+    renderSelected();
+    renderPeople();
+    setMessage(`${people.length} personnels chargés.`);
+    $("save").disabled = false;
+  }
+
+  async function saveRequest() {
+    if (selectedIds.size < 1) {
+      setMessage("Sélectionne au moins un personnel.", "error");
+      return;
+    }
+
+    const button = $("save");
+    button.disabled = true;
+    setMessage("Enregistrement en cours…");
+
+    try {
+      const fields = {};
+      fields[columnIds.personnelRefs] = ["L", ...selectedIds];
+      fields[columnIds.day1] = dateToGrist($("day1").value);
+      fields[columnIds.day2] = dateToGrist($("day2").value);
+      fields[columnIds.day3] = dateToGrist($("day3").value);
+
+      await grist.docApi.applyUserActions([
+        ["AddRecord", TABLE_DEMANDES, null, fields]
+      ]);
+
+      selectedIds.clear();
+      $("day1").value = "";
+      $("day2").value = "";
+      $("day3").value = "";
+      renderSelected();
+      renderPeople();
+      setMessage("Demande enregistrée avec succès.", "success");
+    } catch (error) {
+      console.error(error);
+      setMessage(`Erreur d’enregistrement : ${error.message || error}`, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function init() {
+    try {
+      setMessage("Connexion à Grist…");
+
+      columnIds = {
+        personName: await resolveColumnId(TABLE_PERSONNELS, LABEL_NOM),
+        personnelRefs: await resolveColumnId(TABLE_DEMANDES, LABEL_REF_PERSONNELS),
+        day1: await resolveColumnId(TABLE_DEMANDES, LABEL_JOUR1),
+        day2: await resolveColumnId(TABLE_DEMANDES, LABEL_JOUR2),
+        day3: await resolveColumnId(TABLE_DEMANDES, LABEL_JOUR3)
+      };
+
+      await loadPeople();
+    } catch (error) {
+      console.error(error);
+      setMessage(`Erreur : ${error.message || error}`, "error");
+      $("people-list").textContent = "Le chargement a échoué. Consulte le message ci-dessous.";
+    }
+  }
+
+  $("search").addEventListener("input", renderPeople);
+  $("save").addEventListener("click", saveRequest);
+
+  grist.ready({ requiredAccess: "full" });
+  init();
+})();
+</script>
+</body>
+</html>
